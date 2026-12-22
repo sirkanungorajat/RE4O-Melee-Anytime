@@ -63,21 +63,22 @@ strike and all of Krauser's melee take their animation from the Ganado data file
 | `KickButton` | `X` | Controller (XInput) button: **tap = `TapKick`, double tap = `DoubleTapKick`**. Button names: `A B X Y LB RB LT RT L3 R3 BACK START DPADUP/DOWN/LEFT/RIGHT`, combos with `+` |
 | `TapKick` / `DoubleTapKick` | `Front` / `Roundhouse` | Which kick each gesture does |
 | `DoubleTapWindowMs` | `250` | Max gap between the two presses of a double tap. A single tap waits this long before kicking. `0` = no double tap (instant `TapKick`) |
+| `KickBufferMs` | `300` | A press that comes a moment too early (turning, reloading, finishing the last kick) is kept and retried for this long, 0-1000. `0` = thrown away |
 | `IgnoreKickButtonWhileHolding` | `LT+RT` | Holding any of these (aim / knife) makes the controller kick button do nothing |
 | `RoundhouseKickButton` / `FrontKickButton` | `None` | Optional extra controller buttons, one per kick |
 | `AllowDuringActionPrompts` | `0` | 0 = while any action prompt (Kick, Suplex, Knee, Open ...) is on screen, the mod's keys and buttons do nothing, so the game's own contextual melee is never replaced |
 | `RoundhouseFallbackToFront` | `1` | Where the roundhouse animation isn't loaded (no Ganado data), do the front kick instead |
 | `NearbyEnemyDistance` | `2500` | Distance, in game units, for the two `Require...` options |
 | `EnableLog` | `1` | Write `RE4MeleeAnytime.log` |
-| `VerboseLog` | `0` | Also log why a key press was ignored |
+| `VerboseLog` | `0` | Ignored presses are always logged with the reason (first 200). 1 = no limit, plus extra detail |
 
-Keys are read only while the game window is focused. Holding a key fires one kick, and pressing again during a kick
-does nothing, so spamming can't interrupt or restart one.
+Keys are read only while the game window is focused. Holding a key fires one kick. Pressing again during a kick never
+interrupts or restarts it; a press in its last `KickBufferMs` starts the next kick once it ends.
 
 ## When a kick is refused
 
-A move only starts when the character could start a prompted kick: standing, walking or running, in normal gameplay,
-and alive. It is refused while:
+A move only starts when the character could start a prompted kick: standing, walking, running or turning, in normal gameplay,
+and alive. If the reason passes within `KickBufferMs`, the kick still happens. It is refused while:
 
 - aiming, reloading or knifing
 - another action, contextual melee, a QTE, taking damage, or death is playing
@@ -89,7 +90,7 @@ and alive. It is refused while:
   actions on the action button are never replaced (`AllowDuringActionPrompts = 0`)
 - for the controller kick button only: while an aim or knife trigger is held
 
-With `VerboseLog = 1` the log says which reason applied.
+The log says which reason applied.
 
 ## Compatibility
 

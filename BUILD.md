@@ -26,6 +26,7 @@ src\importlibs\*.def          kernel32 / user32 import definitions (turned into 
 tools\gen_winmm_proxy.py      makes winmm.def, the jump stubs and the name table from winmm_exports.txt
 tools\pe_exports.py           dumps a DLL's exports (used to make winmm_exports.txt)
 tests\test_resolve.c          offline signature check against a real bio4.exe
+tests\test_input.c            offline check of the key / kick logic with a simulated player
 tests\test_proxy.c            offline check of the winmm loader
 ```
 
@@ -33,6 +34,7 @@ tests\test_proxy.c            offline check of the winmm loader
 
 ```powershell
 .\build\test_resolve.exe "<...>\Resident Evil 4\Bin32\bio4.exe"
+.\build\test_input.exe
 .\build\test_proxy.exe "$PWD\build\out\winmm.dll"
 ```
 

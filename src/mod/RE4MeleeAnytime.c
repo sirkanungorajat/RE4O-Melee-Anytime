@@ -33,7 +33,7 @@
 #include "../common/mini_win.h"
 
 #define MOD_NAME    "RE4MeleeAnytime"
-#define MOD_VERSION "1.2.0"
+#define MOD_VERSION "1.2.1"
 
 /* user32 / kernel32 bits not in mini_win.h */
 typedef __builtin_va_list va_list;
@@ -115,6 +115,7 @@ static struct {
     PadCombo padBlock;        /* any of these held = ignore controller kicks (aim buttons) */
     int      tapKick, doubleTapKick;
     int      doubleTapMs;
+    int      bufferMs;        /* how long a press that came a moment too early is kept and retried */
     int      allowDuringPrompts;
     int      roundhouseFallback;
     int      allChars;
@@ -271,6 +272,9 @@ static void LoadConfig(void)
     cfg.doubleTapMs        = IniInt(L"DoubleTapWindowMs", 250);
     if (cfg.doubleTapMs < 0) cfg.doubleTapMs = 0;
     if (cfg.doubleTapMs > 600) cfg.doubleTapMs = 600;
+    cfg.bufferMs           = IniInt(L"KickBufferMs", 300);
+    if (cfg.bufferMs < 0) cfg.bufferMs = 0;
+    if (cfg.bufferMs > 1000) cfg.bufferMs = 1000;
     cfg.allowDuringPrompts = IniInt(L"AllowDuringActionPrompts", 0);
     cfg.roundhouseFallback = IniInt(L"RoundhouseFallbackToFront", 1);
     cfg.allChars           = IniInt(L"AllCharacters", 1);
@@ -445,7 +449,8 @@ static int PatchU32(uptr addr, u32 value)
 /* Player states (cPlayer r_no_0 / r_no_1, from the game's routine tables) */
 #define PL_R0_MOVE   0
 #define PL_R0_ACTION 4      /* scripted action: kicks, suplex, ladders, doors, QTE ... */
-#define PL_R1_MAX_FREE 3    /* 0 = stand, 1 = walk, 2 = walk back, 3 = run */
+#define PL_R1_MAX_FREE 4    /* 0 = stand, 1 = walk, 2 = walk back, 3 = run, 4 = turn on the spot.
+                               v1.2.1: 4 was refused before, but the game's own prompt check (0x67D800) allows it. */
 
 /* Status / stop flags that must all be clear before a kick may start */
 /* v1.1.1: trimmed to what the game itself checks before it offers a melee prompt (cActionButton::move 0x58AB40
@@ -461,8 +466,15 @@ static int PatchU32(uptr addr, u32 value)
                     0x00000002u /*ITEM_GET*/)
 #define STA2_BLOCK (0x40000000u /*PL_EM_ACTION*/ | 0x00080000u /*EVENT_SYSTEM*/ | 0x00040000u /*INTO_SHOP*/ | 0x00008000u /*TITLE*/ | \
                     0x00000800u /*TERMINAL*/)
+/* These are re-made by the game every player frame (cPlayer::move 0x764D20 clears them first) and PL_EM_ACTION is
+   also set by the kick itself, so they pass by themselves: a press is kept and retried, not thrown away. */
+#define STA1_MOMENTARY (STA1_BLOCK & ~(0x10000000u /*SUSPEND*/ | 0x00000002u /*ITEM_GET*/))
+#define STA2_MOMENTARY 0x40000000u /*PL_EM_ACTION*/
 #define STA3_BLOCK (0x00008000u /*DIV_EVENT_SET*/ | 0x00004000u /*DIV_EVENT_ING*/)
 #define STOP_BLOCK (0x80000000u /*SPF_KEY*/ | 0x10000000u /*SPF_PL*/ | 0x02000000u /*SPF_CTRL*/ | 0x00000100u /*checked by cActionButton::move*/)
+
+/* How long after a real event, movie or pause the DIV_EVENT flags are still believed (see BlockReason) */
+#define DIV_EVENT_GRACE_MS 1000
 
 typedef void (__cdecl    *PlSetEvtFunc_t)(void* target, void* routine);
 typedef void (__thiscall *DmgInfoSet_t)(void* dmgInfo, int flag, int timer);
@@ -659,23 +671,42 @@ static int Resolve(void)
 static u8*  Player(void) { return (u8*)rd32(G.ppPlayer); }
 static u8*  Global(void) { return (u8*)rd32(G.ppGlobal); }
 
-static const char* BlockReason(u8* pl, u8* g)
+static u32 g_lastEventTick;     /* last time an event, movie, input stop or pause was seen */
+
+static int EventRunning(const u8* g)
 {
+    return (*(const u32*)(g + G_STA0) & STA0_BLOCK) || (*(const u32*)(g + G_STA2) & STA2_BLOCK & ~STA2_MOMENTARY) ||
+           (*(const u32*)(g + G_STOP0) & STOP_BLOCK);
+}
+
+/* Returns why a kick can't start now, or NULL. *wait = 1 when the reason normally passes by itself
+   within moments (end of a turn, a reload, a hit reaction, the previous kick ...). */
+static const char* BlockReason(u8* pl, u8* g, u32 now, int* wait)
+{
+    *wait = 0;
     if (!g || !pl) return "no player";
     if (g[G_RNO0] != 3) return "not in gameplay (loading / door / menu)";
     if (g[G_PLTYPE] == 1) return "Ashley has no melee moves in the game";
     if (g[G_PLTYPE] > 5) return "unknown character";
     if (!cfg.allChars && g[G_PLTYPE] != 0) return "not playing as Leon (AllCharacters = 0)";
     if (*(s16*)(pl + O_HP) <= 0) return "the player is dead";
-    if (pl[O_RNO0] != PL_R0_MOVE) return "the player is busy (action, damage, ladder, QTE, death or a kick already playing)";
-    if (pl[O_RNO1] > PL_R1_MAX_FREE) return "the player is not standing, walking or running (aiming, reloading, turning ...)";
     if (*(u32*)(g + G_STA0) & STA0_BLOCK) return "cutscene / event / sub-screen active";
-    if (*(u32*)(g + G_STA1) & STA1_BLOCK) return "ladder / swimming / boat / grabbed / item pickup";
-    if (*(u32*)(g + G_STA2) & STA2_BLOCK) return "event system / shop / typewriter";
-    if (*(u32*)(g + G_STA3) & STA3_BLOCK) return "event in progress";
+    if (*(u32*)(g + G_STA1) & STA1_BLOCK & ~STA1_MOMENTARY) return "item pickup / game suspended";
+    if (*(u32*)(g + G_STA2) & STA2_BLOCK & ~STA2_MOMENTARY) return "event system / shop / typewriter";
+    /* DIV_EVENT marks a cutscene made of several parts. The game's own melee prompts don't look at it, so it
+       only counts close to a real event (the short gap between two parts), never on its own. */
+    if ((*(u32*)(g + G_STA3) & STA3_BLOCK) && now - g_lastEventTick < DIV_EVENT_GRACE_MS) return "event in progress";
     if (*(u32*)(g + G_STOP0) & STOP_BLOCK) return "player input is stopped by the game";
+    *wait = 1;
+    if (pl[O_RNO0] != PL_R0_MOVE) return "the player is busy (action, damage, ladder, QTE, death or a kick already playing)";
+    if (pl[O_RNO1] > PL_R1_MAX_FREE) return "the player is not standing, walking, running or turning (aiming, reloading, quick turn ...)";
+    if (*(u32*)(g + G_STA1) & STA1_MOMENTARY) return "ladder / swimming / boat / grabbed";
+    if (*(u32*)(g + G_STA2) & STA2_MOMENTARY) return "a contextual action is playing";
+    *wait = 0;
     return NULL;
 }
+
+static int PromptShown(void) { return G.actBtnActive && *(volatile u8*)G.actBtnActive; }
 
 static int EmValid(u8* em) { return (*(u32*)(em + O_BEFLAG) & 0x601) != 0; }
 
@@ -751,27 +782,50 @@ static u32  g_kickStartTick;
 static u32  g_savedDamage[16];
 static int  g_frameTweaks;
 
-static int TryStartKick(u8* pl, int kind)
+enum { KICK_REFUSED = 0, KICK_STARTED = 1, KICK_WAIT = 2 };
+
+/* Refused presses are always logged (up to a limit), so a player's log shows why "nothing happened". */
+#define MAX_REFUSAL_LINES 200
+static int g_refusalLines;
+
+static int RefusalLogOk(void)
+{
+    if (g_verbose) return 1;
+    if (g_refusalLines > MAX_REFUSAL_LINES) return 0;
+    if (g_refusalLines++ == MAX_REFUSAL_LINES) { Log("More refused presses are not logged (set VerboseLog = 1 to log all)."); return 0; }
+    return 1;
+}
+
+static void LogRefused(int kind, const char* why, u8* pl)
 {
     u8* g = Global();
-    const char* why = BlockReason(pl, g);
-    if (why) {
-        VLog("%s ignored: %s. [rno %d/%d flags STA0=%08X STA1=%08X STA2=%08X STA3=%08X STOP=%08X]", KickName(kind), why,
-             pl[O_RNO0], pl[O_RNO1], *(u32*)(g + G_STA0), *(u32*)(g + G_STA1), *(u32*)(g + G_STA2),
-             *(u32*)(g + G_STA3), *(u32*)(g + G_STOP0));
-        return 0;
-    }
-    if (!cfg.allowDuringPrompts && G.actBtnActive && *(volatile u8*)G.actBtnActive) {
+    if (!RefusalLogOk()) return;
+    if (!g || !pl) { Log("%s ignored: %s.", KickName(kind), why); return; }
+    Log("%s ignored: %s. [rno %d/%d prompt %d flags STA0=%08X STA1=%08X STA2=%08X STA3=%08X STOP=%08X]", KickName(kind), why,
+        pl[O_RNO0], pl[O_RNO1], PromptShown(), *(u32*)(g + G_STA0), *(u32*)(g + G_STA1), *(u32*)(g + G_STA2),
+        *(u32*)(g + G_STA3), *(u32*)(g + G_STOP0));
+}
+
+#define WHY_PROMPT "an action prompt (contextual melee, door, item ...) is on screen (AllowDuringActionPrompts = 0)"
+
+/* KICK_WAIT / KICK_REFUSED: *why is the reason, or NULL if it was already logged here */
+static int TryStartKick(u8* pl, int kind, u32 now, const char** why)
+{
+    u8* g = Global();
+    int wait;
+    *why = BlockReason(pl, g, now, &wait);
+    if (*why) return wait ? KICK_WAIT : KICK_REFUSED;
+    if (!cfg.allowDuringPrompts && PromptShown()) {
         /* a Kick / Suplex / Knee / door ... prompt is on screen: leave it to the game's own action button */
-        VLog("%s ignored: an action prompt (contextual melee, door, item ...) is on screen.", KickName(kind));
-        return 0;
+        *why = WHY_PROMPT;
+        return KICK_REFUSED;
     }
 
     if (cfg.requireNearby || cfg.requireStagger) {
         NearCtx c; c.pl = pl; c.needStagger = cfg.requireStagger;
         float d = cfg.nearbyDistance * cfg.rangeMul; c.maxDist2 = d * d;
-        if (!G.emMgr) { VLog("%s ignored: enemy list unavailable, cannot honour RequireNearbyEnemy/RequireEnemyStagger.", KickName(kind)); return 0; }
-        if (!ForEachEm(CbNearbyEnemy, &c)) { VLog("%s ignored: no %s enemy within range.", KickName(kind), cfg.requireStagger ? "staggered" : "living"); return 0; }
+        if (!G.emMgr) { *why = "enemy list unavailable, cannot honour RequireNearbyEnemy/RequireEnemyStagger"; return KICK_REFUSED; }
+        if (!ForEachEm(CbNearbyEnemy, &c)) { *why = cfg.requireStagger ? "no staggered enemy within range" : "no living enemy within range"; return KICK_REFUSED; }
     }
 
     /* Routine and motion source, exactly as the game's two kick-prompt handlers pick them per character:
@@ -894,9 +948,18 @@ static int  g_xinputTried;
 static int  g_padIndex = -1;
 static u32  g_padProbeTick;
 
-static int ComboDown(const KeyCombo* k)
+/* *tapped = the key was pressed AND released since the last frame. The 0x8000 bit alone misses such a quick tap;
+   Windows reports it in bit 0. Only for single keys, where it is unambiguous. */
+static int ComboDown(const KeyCombo* k, int* tapped)
 {
+    *tapped = 0;
     if (!k->n) return 0;
+    if (k->n == 1) {
+        int st = GetAsyncKeyState(k->vk[0]);
+        if (st & 0x8000) return 1;
+        *tapped = st & 1;
+        return 0;
+    }
     for (int i = 0; i < k->n; i++) if (!(GetAsyncKeyState(k->vk[i]) & 0x8000)) return 0;
     return 1;
 }
@@ -967,10 +1030,10 @@ static int PadTapStep(int tapEdge, int padBlocked, int busy, u32 now)
 {
     int tapKind = cfg.tapKick ? KICK_FRONT : KICK_ROUNDHOUSE;
     int dblKind = cfg.doubleTapKick ? KICK_FRONT : KICK_ROUNDHOUSE;
-    if (busy) g_tapPending = 0;                 /* never queue presses across a pause or during a kick */
+    if (busy) g_tapPending = 0;                 /* never queue presses across a pause */
     if (tapEdge) {
         if (padBlocked) { VLog("kick button ignored: aim button held."); g_tapPending = 0; return -1; }
-        if (busy)       { VLog("kick button ignored: a kick is already playing (or the game was paused)."); return -1; }
+        if (busy)       { VLog("kick button ignored: the game was paused."); return -1; }
         if (cfg.doubleTapMs == 0) return tapKind;
         if (g_tapPending && now - g_tapTick <= (u32)cfg.doubleTapMs) { g_tapPending = 0; return dblKind; }
         g_tapPending = 1; g_tapTick = now;
@@ -984,8 +1047,26 @@ static int PadTapStep(int tapEdge, int padBlocked, int busy, u32 now)
     return -1;
 }
 
+/* One remembered kick request. If the player can't kick for a moment (still turning, reloading, finishing the
+   last kick ...), it is retried every frame for KickBufferMs instead of being thrown away. */
+static int g_reqKind = -1;
+static u32 g_reqTick;
+
+static void ServiceRequest(u8* pl, u32 now)
+{
+    const char* why = NULL;
+    if (g_reqKind < 0) return;
+    int kind = g_reqKind;
+    int res = TryStartKick(pl, kind, now, &why);
+    if (res == KICK_WAIT && now - g_reqTick < (u32)cfg.bufferMs) return;
+    g_reqKind = -1;
+    if (res == KICK_STARTED) { if (now != g_reqTick) VLog("(the press was kept for %u ms)", now - g_reqTick); }
+    else if (why) LogRefused(kind, why, pl);
+}
+
 static void PreMove(u8* self)
 {
+    static int prevFocus;
     u8* pl = Player();
     if (self != pl) return;
     if (!g_firstFrameLogged) { g_firstFrameLogged = 1; Log("Player update hook is live (first gameplay frame seen)."); }
@@ -993,30 +1074,42 @@ static void PreMove(u8* self)
     FinishKickIfDone(pl);
 
     u32 now = GetTickCount();
-    int resync = (now - g_lastFrameTick) > 300;    /* game was paused / in a menu: don't fire on stale key-downs */
-    g_lastFrameTick = now;
-
-    int round = 0, front = 0, tap = 0, padBlocked = 0;
     int focus = GameHasFocus();
+    /* game was paused / in a menu / in the background: don't fire on stale key-downs */
+    int resync = (now - g_lastFrameTick) > 300 || (focus && !prevFocus);
+    g_lastFrameTick = now;
+    prevFocus = focus;
+
+    u8* g = Global();
+    if (resync || (g && EventRunning(g))) g_lastEventTick = now;
+
+    int round = 0, front = 0, tap = 0, padBlocked = 0, roundTap = 0, frontTap = 0;
     if (!focus) g_tapPending = 0;
     if (focus) {
         const XINPUT_STATE_* ps = PollPad();
-        round = ComboDown(&cfg.roundKey) || PadDown(&cfg.roundPad, ps);
-        front = ComboDown(&cfg.frontKey) || PadDown(&cfg.frontPad, ps);
+        round = ComboDown(&cfg.roundKey, &roundTap) || PadDown(&cfg.roundPad, ps);
+        front = ComboDown(&cfg.frontKey, &frontTap) || PadDown(&cfg.frontPad, ps);
         tap   = PadDown(&cfg.tapPad, ps);
         padBlocked = PadAnyDown(&cfg.padBlock, ps);
     }
-    int roundEdge = round && !g_prevRound && !resync;
-    int frontEdge = front && !g_prevFront && !resync;
+    int roundEdge = (round || roundTap) && !g_prevRound && !resync;
+    int frontEdge = (front || frontTap) && !g_prevFront && !resync;
     int tapEdge   = tap && !g_prevTap && !resync;
     g_prevRound = round; g_prevFront = front; g_prevTap = tap;
 
-    int padKick = PadTapStep(tapEdge, padBlocked, g_ourKick || resync, now);
+    /* KickButton is usually the game's own action button too. If a prompt is up at the moment of the press, the press
+       belongs to the game; decide that now, because the prompt is gone by the time the double-tap window ends. */
+    if (tapEdge && !cfg.allowDuringPrompts && PromptShown()) {
+        LogRefused(cfg.tapKick ? KICK_FRONT : KICK_ROUNDHOUSE, WHY_PROMPT, pl);
+        tapEdge = 0; g_tapPending = 0; g_reqKind = -1;
+    }
 
-    if (!roundEdge && !frontEdge && padKick < 0) return;
-    if (g_ourKick) { VLog("input ignored: a kick is already playing."); return; }
-    if (padKick >= 0) TryStartKick(pl, padKick);
-    else TryStartKick(pl, roundEdge ? KICK_ROUNDHOUSE : KICK_FRONT);
+    int padKick = PadTapStep(tapEdge, padBlocked, resync, now);
+
+    if (!focus || resync) g_reqKind = -1;
+    if (padKick >= 0)                { g_reqKind = padKick; g_reqTick = now; }
+    else if (roundEdge || frontEdge) { g_reqKind = roundEdge ? KICK_ROUNDHOUSE : KICK_FRONT; g_reqTick = now; }
+    ServiceRequest(pl, now);
 }
 
 static Move_t g_origMoveT[6];
@@ -1069,6 +1162,7 @@ static void Init(HMODULE self)
             cfg.enabled, cfg.roundKey.n, cfg.frontKey.n, cfg.roundPad.valid, cfg.frontPad.valid, cfg.requireStagger, cfg.requireNearby, cfg.invincible);
         Log("Config: KickButton=%d (tap=%s, double tap=%s, window %d ms) IgnoreKickButtonWhileHolding=%d AllowDuringActionPrompts=%d RoundhouseFallbackToFront=%d",
             cfg.tapPad.valid, cfg.tapKick ? "front" : "roundhouse", cfg.doubleTapKick ? "front" : "roundhouse", cfg.doubleTapMs, cfg.padBlock.valid, cfg.allowDuringPrompts, cfg.roundhouseFallback);
+        Log("Config: KickBufferMs=%d VerboseLog=%d", cfg.bufferMs, g_verbose);
         Log("Config: DamageMultiplier=%s RangeMultiplier=%s AnimationSpeedMultiplier=%s", fmt_f(a, cfg.damageMul), fmt_f(b, cfg.rangeMul), fmt_f(c, cfg.animMul));
     }
     if (!cfg.enabled) { Log("Disabled in INI (Enabled = 0). Nothing was hooked."); return; }

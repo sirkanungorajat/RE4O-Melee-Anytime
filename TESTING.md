@@ -12,6 +12,14 @@
   ordinals as Windows' own, forwards calls correctly (including stdcall with arguments), and loads the mod, which stays
   inactive outside `bio4.exe`.
 
+- **Input check** (`build\test_input.exe`): runs the mod's real per-frame code against a simulated player and clock
+  (early presses, turning, multi-part cutscene flags, prompts, pauses, quick taps).
+
+## Not yet tested in-game (v1.2.1)
+
+- Everything new in 1.2.1: the kept press (`KickBufferMs`), kicking while turning on the spot, and kicks right after
+  cutscenes.
+
 ## In-game (v1.1.1 for Leon, Steam 1.1.0, tested by Rajat)
 
 Setup: RE4 Tweaks, HD Project, RE4LaserWidth, InfiniteReserveAmmo and re4modern installed, mod installed with Vortex,
@@ -33,5 +41,5 @@ Not yet confirmed in-game:
 - The roundhouse itself in an area with live Ganados.
 - Bosses, 30 vs 60 FPS, `RangeMultiplier` / `DamageMultiplier` other than 1, and `InvincibilityDuringMelee = 0`.
 
-If something goes wrong, set `VerboseLog = 1` in the INI. The log then records why each press was refused, including
+If something goes wrong, send `RE4MeleeAnytime.log` after it happened, before restarting the game. It records why each press was refused, including
 the game's status flags at that moment.

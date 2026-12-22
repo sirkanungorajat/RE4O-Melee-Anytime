@@ -67,6 +67,10 @@ Invoke-Tool $clang ($cflags + @("-Wno-unused-function", "-c", "$root\tests\test_
 Invoke-Tool $lldLink @("/nodefaultlib", "/machine:x86", "/subsystem:console", "/entry:mainCRTStartup", "/safeseh:no", "/debug:none",
                        "/out:$root\build\test_resolve.exe", "$obj\test_resolve.obj", "$obj\crt.obj", "$obj\kernel32.lib", "$obj\user32.lib")
 
+Invoke-Tool $clang ($cflags + @("-Wno-unused-function", "-c", "$root\tests\test_input.c", "-o", "$obj\test_input.obj"))
+Invoke-Tool $lldLink @("/nodefaultlib", "/machine:x86", "/subsystem:console", "/entry:mainCRTStartup", "/safeseh:no", "/debug:none",
+                       "/out:$root\build\test_input.exe", "$obj\test_input.obj", "$obj\crt.obj", "$obj\kernel32.lib", "$obj\user32.lib")
+
 Invoke-Tool $clang ($cflags + @("-c", "$root\tests\test_proxy.c", "-o", "$obj\test_proxy.obj"))
 Invoke-Tool $lldLink @("/nodefaultlib", "/machine:x86", "/subsystem:console", "/entry:mainCRTStartup", "/safeseh:no", "/debug:none",
                        "/out:$root\build\test_proxy.exe", "$obj\test_proxy.obj", "$obj\crt.obj", "$obj\kernel32.lib", "$obj\user32.lib")

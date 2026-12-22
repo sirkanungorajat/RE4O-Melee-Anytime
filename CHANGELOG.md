@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.1
+- Fixed: a kick press was thrown away if it came a moment too early. It is now kept and retried for `KickBufferMs`
+  (new INI option, default 300 ms).
+- Fixed: kicks were refused while turning on the spot. The game itself allows melee there.
+- Fixed: the game's "multi-part cutscene" flags no longer block kicks by themselves once no cutscene is running.
+- Fixed: a very quick keyboard tap between two frames could be missed.
+- Changed: a controller press made while an action prompt is on screen now always belongs to the game, even if the
+  prompt is gone when the double-tap window ends.
+- The log now says why a press was ignored without `VerboseLog = 1`.
+- Checked offline only; not yet tested in-game.
+
 ## 1.2.0
 - All playable fighters: Ada (Separate Ways, Assignment Ada, Mercenaries), HUNK, Krauser and Wesker, using the same
   move each character's own kick prompts start. Ashley has no melee in the game and is left alone.
