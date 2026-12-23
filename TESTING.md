@@ -15,10 +15,11 @@
 - **Input check** (`build\test_input.exe`): runs the mod's real per-frame code against a simulated player and clock
   (early presses, turning, multi-part cutscene flags, prompts, pauses, quick taps).
 
-## Not yet tested in-game (v1.2.1)
+## In-game (v1.2.1, Steam 1.1.0, tested by Rajat, December 2026)
 
-- Everything new in 1.2.1: the kept press (`KickBufferMs`), kicking while turning on the spot, and kicks right after
-  cutscenes.
+- The mod works in normal play.
+- The new 1.2.1 cases (the kept press, kicking while turning on the spot, kicks right after cutscenes) were each checked
+  offline; separate in-game results for them were not recorded.
 
 ## In-game (v1.1.1 for Leon, Steam 1.1.0, tested by Rajat)
 

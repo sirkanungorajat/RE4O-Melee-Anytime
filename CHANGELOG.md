@@ -9,7 +9,7 @@
 - Changed: a controller press made while an action prompt is on screen now always belongs to the game, even if the
   prompt is gone when the double-tap window ends.
 - The log now says why a press was ignored without `VerboseLog = 1`.
-- Checked offline only; not yet tested in-game.
+- Tested in-game.
 
 ## 1.2.0
 - All playable fighters: Ada (Separate Ways, Assignment Ada, Mercenaries), HUNK, Krauser and Wesker, using the same
