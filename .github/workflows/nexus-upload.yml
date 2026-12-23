@@ -1,0 +1,49 @@
+# Uploads the zip of an existing GitHub release to Nexus Mods as a new version of the mod's file.
+# Runs only when started by hand: Actions > Upload to Nexus Mods > Run workflow.
+#
+# Needs, under Settings > Secrets and variables > Actions:
+#   secret   NEXUSMODS_API_KEY   from https://www.nexusmods.com/settings/api-keys
+#   variable NEXUSMODS_FILE_ID   from "Advanced" under the file on the mod page's Files tab
+name: Upload to Nexus Mods
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to upload, without the "v" (its GitHub release must already exist)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nexus-upload
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.version }}
+      FILE_ID: ${{ vars.NEXUSMODS_FILE_ID }}
+    steps:
+      - name: Get the zip from the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ -z "$FILE_ID" ]; then echo "::error::Set the NEXUSMODS_FILE_ID variable first."; exit 1; fi
+          gh release download "v$VERSION" --pattern "RE4MeleeAnytime-$VERSION.zip"
+          unzip -t "RE4MeleeAnytime-$VERSION.zip"
+          sha256sum "RE4MeleeAnytime-$VERSION.zip"
+
+      # Pinned to the commit of v1.0.0-beta.11, because this step receives the API key.
+      - name: Upload to Nexus Mods
+        uses: Nexus-Mods/upload-action@98532f7670c27cbecc78fae03fa3e278147827e2
+        with:
+          api_key: ${{ secrets.NEXUSMODS_API_KEY }}
+          file_id: ${{ vars.NEXUSMODS_FILE_ID }}
+          filename: RE4MeleeAnytime-${{ inputs.version }}.zip
+          display_name: RE4MeleeAnytime ${{ inputs.version }}
+          version: ${{ inputs.version }}
+          update_mod_version: true
